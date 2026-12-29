@@ -1,0 +1,149 @@
+name: Build APK
+on: workflow_dispatch
+permissions:
+  contents: write
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '17' }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: '8.7' }
+      - name: Signing key (made once, so updates keep your data)
+        run: |
+          if [ ! -f app.keystore ]; then
+            keytool -genkeypair -keystore app.keystore -storepass android -keypass android -alias k -keyalg RSA -validity 10000 -dname CN=DoctorDiary
+            git config user.name build
+            git config user.email build@users.noreply.github.com
+            git add app.keystore
+            git commit -m "add signing key"
+            git push
+          fi
+      - name: Create Android project
+        run: |
+          J=a/app/src/main/java/com/tousif/doctordiary
+          mkdir -p $J a/app/src/main/assets a/app/src/main/res/xml
+          cp index.html a/app/src/main/assets/
+          cat >> a/app/src/main/assets/index.html <<'EOF'
+          <script>
+          navigator.share = async d => {
+            if (!d.files) return App.text(d.text);
+            App.clear();
+            for (const f of d.files) await new Promise(ok => { const r = new FileReader(); r.onload = () => { App.add(f.name, r.result.split(',')[1]); ok(); }; r.readAsDataURL(f); });
+            App.send();
+          };
+          window.backup = () => navigator.share({files: [new File([JSON.stringify(S)], 'doctor-backup-' + today() + '.json')]});
+          </script>
+          EOF
+          cat > a/settings.gradle <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          include ':app'
+          EOF
+          echo "android.useAndroidX=true" > a/gradle.properties
+          cat > a/app/build.gradle <<'EOF'
+          plugins { id 'com.android.application' version '8.5.0' }
+          android {
+            namespace 'com.tousif.doctordiary'
+            compileSdk 34
+            defaultConfig { applicationId 'com.tousif.doctordiary'; minSdk 26; targetSdk 34; versionCode((System.getenv('GITHUB_RUN_NUMBER') ?: '1') as int); versionName '1.0' }
+            signingConfigs { debug { storeFile file('../../app.keystore'); storePassword 'android'; keyAlias 'k'; keyPassword 'android' } }
+          }
+          dependencies { implementation 'androidx.webkit:webkit:1.8.0'; implementation 'androidx.core:core:1.13.1' }
+          EOF
+          cat > a/app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <uses-permission android:name="android.permission.INTERNET"/>
+            <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"/>
+            <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION"/>
+            <application android:label="Doctor Diary" android:allowBackup="true" android:theme="@android:style/Theme.DeviceDefault.Light.NoActionBar">
+              <activity android:name=".MainActivity" android:exported="true" android:configChanges="orientation|screenSize|keyboardHidden">
+                <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
+              </activity>
+              <provider android:name="androidx.core.content.FileProvider" android:authorities="com.tousif.doctordiary.files" android:exported="false" android:grantUriPermissions="true">
+                <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/paths"/>
+              </provider>
+            </application>
+          </manifest>
+          EOF
+          echo '<paths><cache-path name="c" path="."/></paths>' > a/app/src/main/res/xml/paths.xml
+          cat > $J/MainActivity.java <<'EOF'
+          package com.tousif.doctordiary;
+          import android.app.Activity;
+          import android.content.*;
+          import android.net.Uri;
+          import android.os.Bundle;
+          import android.util.Base64;
+          import android.webkit.*;
+          import androidx.core.content.FileProvider;
+          import androidx.webkit.WebViewAssetLoader;
+          import java.io.*;
+          import java.util.ArrayList;
+          public class MainActivity extends Activity {
+            private ValueCallback<Uri[]> picker;
+            private final ArrayList<Uri> files = new ArrayList<>();
+            @Override protected void onCreate(Bundle b) {
+              super.onCreate(b);
+              WebView w = new WebView(this);
+              w.setFitsSystemWindows(true);
+              setContentView(w);
+              w.getSettings().setJavaScriptEnabled(true);
+              w.getSettings().setDomStorageEnabled(true);
+              final WebViewAssetLoader loader = new WebViewAssetLoader.Builder().addPathHandler("/assets/", new WebViewAssetLoader.AssetsPathHandler(this)).build();
+              w.setWebViewClient(new WebViewClient() {
+                @Override public WebResourceResponse shouldInterceptRequest(WebView v, WebResourceRequest r) { return loader.shouldInterceptRequest(r.getUrl()); }
+                @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) {
+                  try { startActivity(new Intent(Intent.ACTION_VIEW, r.getUrl())); } catch (Exception e) {}
+                  return true;
+                }
+              });
+              w.setWebChromeClient(new WebChromeClient() {
+                @Override public void onGeolocationPermissionsShowPrompt(String o, GeolocationPermissions.Callback c) { c.invoke(o, true, false); }
+                @Override public boolean onShowFileChooser(WebView v, ValueCallback<Uri[]> cb, FileChooserParams p) {
+                  if (picker != null) picker.onReceiveValue(null);
+                  picker = cb;
+                  String[] t = p.getAcceptTypes();
+                  Intent i = new Intent(Intent.ACTION_GET_CONTENT).addCategory(Intent.CATEGORY_OPENABLE);
+                  i.setType(t.length > 0 && t[0].startsWith("image") ? "image/*" : "*/*");
+                  startActivityForResult(i, 1);
+                  return true;
+                }
+              });
+              w.addJavascriptInterface(new Bridge(), "App");
+              requestPermissions(new String[]{"android.permission.ACCESS_FINE_LOCATION", "android.permission.ACCESS_COARSE_LOCATION"}, 2);
+              w.loadUrl("https://appassets.androidplatform.net/assets/index.html");
+            }
+            @Override protected void onActivityResult(int req, int res, Intent d) {
+              if (picker == null) return;
+              picker.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(res, d));
+              picker = null;
+            }
+            class Bridge {
+              @JavascriptInterface public void text(String s) {
+                startActivity(Intent.createChooser(new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, s), "Bhejein"));
+              }
+              @JavascriptInterface public void clear() { files.clear(); }
+              @JavascriptInterface public void add(String name, String data) throws IOException {
+                File f = new File(getCacheDir(), new File(name).getName());
+                try (FileOutputStream o = new FileOutputStream(f)) { o.write(Base64.decode(data, Base64.DEFAULT)); }
+                files.add(FileProvider.getUriForFile(MainActivity.this, "com.tousif.doctordiary.files", f));
+              }
+              @JavascriptInterface public void send() {
+                if (files.isEmpty()) return;
+                Intent i = new Intent(Intent.ACTION_SEND_MULTIPLE).setType("*/*").putParcelableArrayListExtra(Intent.EXTRA_STREAM, files);
+                ClipData c = ClipData.newRawUri("", files.get(0));
+                for (int n = 1; n < files.size(); n++) c.addItem(new ClipData.Item(files.get(n)));
+                i.setClipData(c);
+                i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                startActivity(Intent.createChooser(i, "Bhejein"));
+              }
+            }
+          }
+          EOF
+      - run: gradle -p a assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DoctorDiary-APK
+          path: a/app/build/outputs/apk/debug/app-debug.apk
