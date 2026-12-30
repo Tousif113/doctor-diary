@@ -1,95 +1,109 @@
-<!doctype html><html lang="ur-Latn"><head><meta charset="utf-8">
+<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#0b5d5a"><title>Doctor Diary</title>
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
 <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
 <style>
-body{margin:0;font:16px/1.45 system-ui,sans-serif;background:#eef5f4;color:#102a2a;padding-bottom:76px}
+body{margin:0;font:16px/1.45 system-ui,sans-serif;background:#eef5f4;color:#102a2a;padding-bottom:80px}
 header{background:#0b5d5a;color:#fff;padding:14px;font-size:20px;font-weight:700}
 main{padding:12px}.r{background:#fff;border-left:5px solid #f2a900;border-radius:8px;padding:10px;margin:8px 0}
 button,.b{background:#0b5d5a;color:#fff;border:0;border-radius:8px;padding:10px 12px;margin:4px 4px 0 0;font:inherit;text-decoration:none;display:inline-block}
 button.x{background:#a33}input,select{width:100%;box-sizing:border-box;padding:10px;margin:4px 0 8px;font:inherit;border:1px solid #9bb;border-radius:8px}
 .d label{display:inline-block;margin-right:8px}.d input{width:auto}
-nav{position:fixed;bottom:0;left:0;right:0;display:flex;background:#fff;padding:8px;z-index:999}nav button{flex:1}
+nav{position:fixed;bottom:0;left:0;right:0;display:grid;grid-template-columns:repeat(5,1fr);background:#fff;padding:8px;z-index:999}.tm{font-weight:700;padding:8px;border-radius:6px;margin:6px 0}.yellow{background:#ffe066}.green{background:#2e7d32;color:#fff}.red{background:#c62828;color:#fff}.f .tm{display:none}
 #map{height:300px;border-radius:8px;margin:8px 0}img{max-width:100%;border-radius:6px}
+nav button{margin:0 2px;padding:10px 0;font-size:13px}button.chip{background:#e0efed;color:#102a2a;padding:6px 10px}
 </style></head><body><header>Doctor Diary</header><main id="m"></main>
-<nav><button onclick="near()">Near me</button><button onclick="list()">Doctors</button><button onclick="report()">Report</button></nav>
+<nav><button onclick="todayView()">Today</button><button onclick="search()">Search</button><button onclick="mapView()">Map</button><button onclick="list()">Doctors</button><button onclick="report()">Report</button></nav>
 <script>
-const D=['Itwar','Peer','Mangal','Budh','Jumerat','Juma','Hafta'];
-let S={docs:[],rx:[]},db,pos,map;
-const $=i=>document.getElementById(i),show=h=>{if(map){map.remove();map=null}$('m').innerHTML=h;scrollTo(0,0)};
+const D=['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];
+const SP=['General Physician','Gynaecologist','Cardiologist','Nephrologist','Pediatrician (Child)','Dermatologist (Skin)','ENT Specialist','Eye Specialist','Orthopedic','Neurologist','Psychiatrist','Gastroenterologist','Pulmonologist','Diabetologist / Endocrinologist','Urologist','General Surgeon','Dentist','Oncologist'];
+let S={docs:[],rx:[],visits:[]},db,map,pins,refresh=()=>{},P={};
+const $=i=>document.getElementById(i),show=h=>{if(map){map.remove();map=null}refresh=()=>{};$('m').innerHTML=h;scrollTo(0,0)};
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
 const today=()=>new Date(Date.now()-new Date().getTimezoneOffset()*6e4).toISOString().slice(0,10);
-const save=()=>new Promise(ok=>{const t=db.transaction('s','readwrite');t.objectStore('s').put(S,'d');t.oncomplete=ok;t.onerror=t.onabort=()=>alert('Save nahi hua. Phone storage check karein.')});
+const norm=()=>{S.visits||=[];S.docs.forEach(d=>d.specs||=d.spec&&d.spec!=='Other'?[d.spec]:[])};
+const save=()=>new Promise(ok=>{const t=db.transaction('s','readwrite');t.objectStore('s').put(S,'d');t.oncomplete=ok;t.onerror=t.onabort=()=>alert('Not saved. Please check phone storage.')});
 const q=indexedDB.open('docdiary',1);
 q.onupgradeneeded=()=>q.result.createObjectStore('s');
-q.onerror=()=>show('Storage nahi khuli. Chrome ka normal tab istemal karein.');
-q.onsuccess=()=>{db=q.result;const g=db.transaction('s').objectStore('s').get('d');g.onsuccess=()=>{S=g.result||S;navigator.storage?.persist?.();near()}};
+q.onerror=()=>show('Storage could not be opened.');
+q.onsuccess=()=>{db=q.result;const g=db.transaction('s').objectStore('s').get('d');g.onsuccess=()=>{S=g.result||S;norm();navigator.storage?.persist?.();todayView()}};
 if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js');
 
-const min=t=>{const[h,m]=t.split(':');return +h*60+ +m};
-const dist=(a,b)=>{const r=Math.PI/180,x=(b.lng-a.lng)*r*Math.cos((a.lat+b.lat)*r/2),y=(b.lat-a.lat)*r;return Math.hypot(x,y)*6371};
-const dir=d=>d.lat!=null?`<a class="b" href="https://www.google.com/maps/dir/?api=1&destination=${d.lat},${d.lng}">Directions</a>`:'';
-const card=(d,extra='')=>`<div class="r"><b>${esc(d.name)}</b> ${extra}<br>${esc(d.clinic)}<br>Call: ${d.cs}–${d.ce} | Baithak: ${d.ss||'?'}–${d.se||'?'}<br><button onclick="profile(${d.id})">Profile</button>${dir(d)}${d.phone?`<a class="b" href="tel:${esc(d.phone)}">Phone</a>`:''}</div>`;
+const t12=t=>{if(!t)return'?';let[h,m]=t.split(':');return `${h%12||12}:${m} ${h<12?'AM':'PM'}`};
+const at=(day,t)=>{const x=new Date(day);x.setHours(...t.split(':').map(Number),0,0);return x};
+const dayAt=i=>{const x=new Date();x.setHours(0,0,0,0);x.setDate(x.getDate()+i);return x};
+const span=ms=>{const s=Math.max(0,Math.floor(ms/1000)),d=Math.floor(s/86400);return(d?d+'d ':'')+Math.floor(s%86400/3600)+'h '+Math.floor(s%3600/60)+'m'+(d?'':' '+s%60+'s')};
+function callState(d){const n=Date.now();for(let i=0;i<8;i++){const day=dayAt(i);if(!d.days.includes(day.getDay()))continue;const s=at(day,d.cs),e=at(day,d.ce);if(e<=n)continue;return n>=s?['red','Call running: '+span(e-n)+' left']:[s-n<=36e5?'green':'yellow','Call starts in '+span(s-n)]}return['','No call days set']}
+setInterval(()=>{let changed=false;document.querySelectorAll('.tm').forEach(e=>{const d=S.docs.find(x=>x.id==e.dataset.id);if(!d)return;const[c,t]=callState(d);if(c&&!e.classList.contains(c))changed=true;e.className='tm '+c;e.textContent=t});if(changed)refresh()},1000);
 
-function near(w=+($('w')?.value||0)){
- show(`<select id="w" onchange="near(+this.value)"><option value="0">Abhi available</option><option value="15">15 minute tak</option><option value="30">30 minute tak</option></select><div id="map"></div><div id="l">Location le raha hoon…</div>`);
- $('w').value=w;const sel=$('w');
- const draw=()=>{if($('w')!==sel)return;
-  const n=new Date(),t=n.getHours()*60+n.getMinutes();
-  let a=S.docs.filter(d=>d.days.includes(n.getDay())&&min(d.cs)<=t+w&&min(d.ce)>t);
-  if(pos)a.sort((x,y)=>(x.lat==null?1e9:dist(pos,x))-(y.lat==null?1e9:dist(pos,y)));
-  $('l').innerHTML=`<p>${D[n.getDay()]}, ${n.toLocaleString('en-GB')}${pos?'':' (location nahi mili, GPS on karein)'}</p>`+(a.map(d=>card(d,pos&&d.lat!=null?dist(pos,d).toFixed(1)+' km (seedha)':'')).join('')||'<p>Is waqt koi doctor available nahi.</p>');
-  if(!window.L){$('map').outerHTML='<p>Map k liye internet chahiye.</p>';return}
-  const pts=a.filter(d=>d.lat!=null),c=pos||pts[0];if(!c){$('map').style.display='none';return}
-  if(map)map.remove();map=L.map('map').setView([c.lat,c.lng],14);
-  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{attribution:'© OpenStreetMap'}).addTo(map);
-  if(pos)L.circleMarker([pos.lat,pos.lng],{radius:9}).addTo(map).bindPopup('Aap');
-  pts.forEach(d=>L.marker([d.lat,d.lng]).addTo(map).bindPopup(`<b>${esc(d.name)}</b><br>${esc(d.clinic)}<br>${dir(d)}`));
- };
- navigator.geolocation.getCurrentPosition(p=>{pos={lat:p.coords.latitude,lng:p.coords.longitude};draw()},()=>{pos=null;draw()},{enableHighAccuracy:true,timeout:15000});
-}
-function list(){show(`<button onclick="edit()">+ Naya doctor</button><button onclick="backup()">Backup</button><label class="b">Restore<input type="file" hidden accept=".json" onchange="restore(this.files[0])"></label>`+S.docs.map(d=>card(d)).join(''))}
+const dayNames=a=>a?.length?[1,2,3,4,5,6,0].filter(i=>a.includes(i)).map(i=>D[i]).join(', '):'Not added';
+const dir=d=>d.lat!=null?`<a class="b" href="https://www.google.com/maps/dir/?api=1&destination=${d.lat},${d.lng}">Directions</a>`:'';
+const last=id=>S.visits.filter(v=>v.doc===id).map(v=>v.date).sort().pop();
+const isDue=d=>!last(d.id)||Date.parse(today())-Date.parse(last(d.id))>=7*864e5;
+const area=d=>d.area||'No area';
+function card(d,extra=''){const[c,t]=callState(d);return `<div class="r"><b>${esc(d.name)}</b> ${extra}<br><i>${esc(d.specs.join(', '))}</i><br>${esc(d.clinic)} · ${esc(area(d))}<br><b>Call:</b> ${dayNames(d.days)}<br>${t12(d.cs)} – ${t12(d.ce)}<br><b>Patients:</b> ${dayNames(d.pdays)}<br>${t12(d.ss)} – ${t12(d.se)}<div class="tm ${c}" data-id="${d.id}">${t}</div>Last visit: ${last(d.id)||'none'}<br><button onclick="profile(${d.id})">Profile</button>${dir(d)}${d.phone?`<a class="b" href="tel:${esc(d.phone)}">Phone</a>`:''}<button onclick="visit(${d.id})">✔ Visited</button></div>`}
+async function visit(id){const t=today(),had=S.visits.some(v=>v.doc===id&&v.date===t);if(had){if(!confirm('Already marked today. Remove it?'))return;S.visits=S.visits.filter(v=>!(v.doc===id&&v.date===t))}else S.visits.push({doc:id,date:t});await save();alert(had?'Visit removed':'Visit saved');refresh()}
+
+// type-to-search speciality picker (multi select)
+function picker(k,sel,done){P[k]={sel:[...sel],done};return `<div id="c_${k}">${chips(k)}</div><input id="i_${k}" placeholder="Type speciality, e.g. gy" autocomplete="off" oninput="match('${k}')"><div id="o_${k}"></div>`}
+const chips=k=>P[k].sel.map((x,i)=>`<button class="chip" onclick="drop('${k}',${i})">${esc(x)} ✕</button>`).join('');
+function match(k){const v=$('i_'+k).value.trim().toLowerCase();const all=[...new Set([...SP,...S.docs.flatMap(d=>d.specs)])];const m=v?all.filter(x=>!P[k].sel.includes(x)&&x.toLowerCase().split(/[^a-z]+/).concat(x.toLowerCase()).some(w=>w.startsWith(v))):[];P[k].m=m;
+ $('o_'+k).innerHTML=m.map((x,i)=>`<button class="chip" onclick="add('${k}',P['${k}'].m[${i}])">+ ${esc(x)}</button>`).join('')+(v&&!m.length?`<button class="chip" onclick="add('${k}',$('i_${k}').value.trim())">+ Add new</button>`:'')}
+function add(k,x){if(!P[k].sel.includes(x))P[k].sel.push(x);$('i_'+k).value='';$('o_'+k).innerHTML='';$('c_'+k).innerHTML=chips(k);P[k].done?.()}
+function drop(k,i){P[k].sel.splice(i,1);$('c_'+k).innerHTML=chips(k);P[k].done?.()}
+
+function todayView(){show(`<select id="cal" onchange="refresh()">${[0,1,2,3,4,5,6].map(i=>`<option value="${i}">${i==0?'Today':i==1?'Tomorrow':D[dayAt(i).getDay()]}, ${D[dayAt(i).getDay()]} (${dayAt(i).toLocaleDateString('en-GB')})</option>`).join('')}</select><div id="l"></div>`);
+ refresh=()=>{const i=+$('cal').value,day=dayAt(i),a=S.docs.filter(d=>d.days.includes(day.getDay())).map(d=>({d,done:!i&&at(day,d.ce)<=new Date()})).sort((x,y)=>x.done-y.done||x.d.cs.localeCompare(y.d.cs));
+  $('l').className=i?'f':'';$('l').innerHTML=`<p><b>${a.length}</b> doctor calls</p>`+a.map(x=>card(x.d,x.done?'(finished today)':'')).join('')};refresh()}
+
+function search(){show(`<input id="s" placeholder="Doctor, clinic, hospital or area" oninput="refresh()">${picker('s',[],()=>refresh())}<div id="l"></div>`);
+ refresh=()=>{const k=$('s').value.trim().toLowerCase(),sp=P.s.sel;$('l').innerHTML=S.docs.filter(d=>[d.name,d.clinic,d.area,...d.specs].join(' ').toLowerCase().includes(k)&&(!sp.length||sp.some(x=>d.specs.includes(x)))).map(d=>card(d)).join('')||'<p>No doctor found.</p>'};refresh()}
+
+function mapView(){const areas=[...new Set(S.docs.map(area))].sort();
+ show(`<select id="ar" onchange="refresh(true)"><option value="">All areas</option>${areas.map(x=>`<option>${esc(x)}</option>`).join('')}</select><select id="st" onchange="refresh(true)"><option value="">All doctors</option><option value="due">Visit due (7+ days)</option></select>${picker('m',[],()=>refresh(true))}<div id="map"></div><p>Pins: red = visit due, green = visited.</p><div id="l"></div>`);
+ if(window.L){map=L.map('map').setView([32.16,74.19],12);L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{attribution:'© OpenStreetMap'}).addTo(map);pins=L.layerGroup().addTo(map)}else $('map').outerHTML='<p>Internet is needed for the map.</p>';
+ refresh=fit=>{const ar=$('ar').value,sp=P.m.sel;const a=S.docs.filter(d=>(!ar||area(d)===ar)&&(!$('st').value||isDue(d))&&(!sp.length||sp.some(x=>d.specs.includes(x))));
+  const pts=a.filter(d=>d.lat!=null);if(map){pins.clearLayers();pts.forEach(d=>L.circleMarker([d.lat,d.lng],{radius:10,color:isDue(d)?'#c62828':'#2e7d32',fillOpacity:.8}).addTo(pins).bindPopup(`<b>${esc(d.name)}</b><br>${esc(d.clinic)}<br>${dir(d)}`));if(fit&&pts.length)map.fitBounds(pts.map(d=>[d.lat,d.lng]),{maxZoom:15,padding:[20,20]})}
+  $('l').innerHTML=`<p><b>${a.length}</b> doctors · ${a.filter(isDue).length} visit due · ${a.length-pts.length} without location</p>`+a.map(d=>card(d)).join('')};refresh(true)}
+
+function list(){show(`<button onclick="edit()">+ New doctor</button><button onclick="backup()">Backup</button><label class="b">Restore<input type="file" hidden accept=".json" onchange="restore(this.files[0])"></label>`+S.docs.map(d=>card(d)).join(''))}
 let loc;
-function edit(id){
- const d=S.docs.find(x=>x.id===id)||{days:[1,2,3,4,5,6]};loc=d.lat!=null?{lat:d.lat,lng:d.lng}:null;
+const boxes=(c,a)=>`<div class="d ${c}">${[1,2,3,4,5,6,0].map(i=>`<label><input type="checkbox" value="${i}" ${a.includes(i)?'checked':''}>${D[i]}</label>`).join('')}</div>`;
+function edit(id){const d=S.docs.find(x=>x.id===id)||{days:[],pdays:[],specs:[]};loc=d.lat!=null?{lat:d.lat,lng:d.lng}:null;
  const f=(k,l,t='text')=>`${l}<input id="${k}" type="${t}" value="${esc(d[k])}">`;
- show(f('name','Doctor ka naam')+f('clinic','Clinic / jagha')+f('phone','Phone','tel')+f('ss','Baithna shuru','time')+f('se','Baithna khatam','time')+f('cs','Call shuru','time')+f('ce','Call khatam','time')+
- `<div class="d">${D.map((n,i)=>`<label><input type="checkbox" value="${i}" ${d.days.includes(i)?'checked':''}>${n}</label>`).join('')}</div><button onclick="grab()">Clinic ki location lein (clinic per khary ho kar)</button><p id="lc">${loc?'Location saved':'Location abhi nahi li'}</p><button onclick="keep(${d.id||0})">Save</button>`);
-}
-function grab(){$('lc').textContent='Le raha hoon…';navigator.geolocation.getCurrentPosition(p=>{loc={lat:p.coords.latitude,lng:p.coords.longitude};$('lc').textContent=`Mil gayi (±${Math.round(p.coords.accuracy)} m)`},()=>$('lc').textContent='Nahi mili. GPS aur permission check karein.',{enableHighAccuracy:true,timeout:20000})}
-async function keep(id){
- const d={id:id||Date.now(),...loc,days:[...document.querySelectorAll('.d input:checked')].map(e=>+e.value)};
- ['name','clinic','phone','ss','se','cs','ce'].forEach(k=>d[k]=$(k).value.trim());
- if(!d.name||!d.cs||!d.ce||d.ce<=d.cs)return alert('Naam aur sahi call time likhein (khatam, shuru k baad ho).');
- const i=S.docs.findIndex(x=>x.id===id);i<0?S.docs.push(d):S.docs[i]=d;await save();profile(d.id);
-}
+ show(f('name','Doctor name')+'Speciality'+picker('e',d.specs)+f('clinic','Clinic / hospital')+f('area','Area')+f('phone','Phone','tel')+'<h3>Patient timing</h3>'+f('ss','From','time')+f('se','To','time')+boxes('p',d.pdays||[])+'<h3>Call timing</h3>'+f('cs','From','time')+f('ce','To','time')+boxes('c',d.days)+`<button onclick="grab()">Save clinic location (stand at clinic)</button><p id="lc">${loc?'Location saved':'No location yet'}</p><button onclick="keep(${d.id||0})">Save</button>`)}
+function grab(){$('lc').textContent='Getting location…';navigator.geolocation.getCurrentPosition(p=>{loc={lat:p.coords.latitude,lng:p.coords.longitude};$('lc').textContent=`Location found (±${Math.round(p.coords.accuracy)} m)`},()=>$('lc').textContent='Failed. Check GPS and permission.',{enableHighAccuracy:true,timeout:20000})}
+async function keep(id){const days=c=>[...document.querySelectorAll('.'+c+' input:checked')].map(e=>+e.value);
+ const d={id:id||Date.now(),...loc,days:days('c'),pdays:days('p'),specs:P.e.sel};['name','area','clinic','phone','ss','se','cs','ce'].forEach(k=>d[k]=$(k).value.trim());
+ if(!d.name||!d.cs||!d.ce||d.ce<=d.cs)return alert('Enter name and a valid call time.');if(!d.days.length)return alert('Select at least one call day.');
+ const i=S.docs.findIndex(x=>x.id===id);i<0?S.docs.push(d):S.docs[i]=d;await save();profile(d.id)}
 function profile(id){
  const d=S.docs.find(x=>x.id===id);
- show(card(d)+`<button onclick="edit(${id})">Edit</button><button class="x" onclick="delDoc(${id})">Delete</button><h3>Prescription / order</h3>Tareekh<input id="dt" type="date" value="${today()}">Medicine<input id="med">Quantity<input id="qty" type="number">Price (aik ki)<input id="pr" type="number">Note<input id="nt">Pic (mareez ka naam chhupa kar)<input id="ph" type="file" accept="image/*"><button id="sv" onclick="addRx(${id})">Save</button>`+
+ show(card(d)+`<button onclick="edit(${id})">Edit</button><button class="x" onclick="delDoc(${id})">Delete</button><h3>Prescription / order</h3>Date<input id="dt" type="date" value="${today()}">Medicine<input id="med">Quantity<input id="qty" type="number">Unit price<input id="pr" type="number">Note<input id="nt">Photo (hide the patient's name)<input id="ph" type="file" accept="image/*"><button id="sv" onclick="addRx(${id})">Save</button>`+
  S.rx.filter(r=>r.doc===id).reverse().map(r=>`<div class="r">${r.date}: <b>${esc(r.med)}</b> ${r.qty} × ${r.price} = ${r.qty*r.price}<br>${esc(r.note)}${r.img?`<img src="${r.img}">`:''}<br><button class="x" onclick="delRx(${r.id},${id})">Delete</button></div>`).join(''));
 }
 async function shrink(f){const b=await createImageBitmap(f),k=Math.min(1,1280/Math.max(b.width,b.height)),c=document.createElement('canvas');c.width=b.width*k;c.height=b.height*k;c.getContext('2d').drawImage(b,0,0,c.width,c.height);return c.toDataURL('image/jpeg',.7)}
 async function addRx(doc){
  $('sv').disabled=true;const f=$('ph').files[0];let img='';
- try{if(f)img=await shrink(f)}catch{alert('Pic nahi khuli, dobara lein.');$('sv').disabled=false;return}
+ try{if(f)img=await shrink(f)}catch{alert('Photo could not be opened.');$('sv').disabled=false;return}
  S.rx.push({id:Date.now(),doc,date:$('dt').value||today(),med:$('med').value,qty:+$('qty').value,price:+$('pr').value,note:$('nt').value,img});await save();profile(doc);
 }
-async function delRx(i,doc){if(confirm('Delete karein?')){S.rx=S.rx.filter(r=>r.id!==i);await save();profile(doc)}}
-async function delDoc(i){if(confirm('Doctor aur us ka sara record delete ho ga.')){S.docs=S.docs.filter(d=>d.id!==i);S.rx=S.rx.filter(r=>r.doc!==i);await save();list()}}
+async function delRx(i,doc){if(confirm('Delete this entry?')){S.rx=S.rx.filter(r=>r.id!==i);await save();profile(doc)}}
+async function delDoc(i){if(confirm('Delete this doctor and all records?')){S.docs=S.docs.filter(d=>d.id!==i);S.rx=S.rx.filter(r=>r.doc!==i);await save();list()}}
 
 let rep;
 function report(m=today().slice(0,7)){
  const a=S.rx.filter(r=>r.date.startsWith(m)).sort((x,y)=>x.date.localeCompare(y.date)),name=r=>S.docs.find(d=>d.id===r.doc)?.name||'?';
  const total=a.reduce((s,r)=>s+r.qty*r.price,0),pics=a.filter(r=>r.img);
- rep={text:`Report ${m}\nEntries: ${a.length}, pics: ${pics.length}, total: ${total}\n\n`+a.map(r=>`${r.date} | ${name(r)} | ${r.med} | ${r.qty} x ${r.price} | ${r.note}`).join('\n'),
+ rep={text:`Report ${m}\nEntries: ${a.length}, photos: ${pics.length}, total: ${total}\n\n`+a.map(r=>`${r.date} | ${name(r)} | ${r.med} | ${r.qty} x ${r.price} | ${r.note}`).join('\n'),
   files:pics.map((r,i)=>{const b=atob(r.img.split(',')[1]);return new File([Uint8Array.from(b,c=>c.charCodeAt(0))],`${i+1}_${r.date}_${name(r).replace(/[^\p{L}\p{N}]+/gu,'-')}.jpg`,{type:'image/jpeg'})})};
- let btn='';for(let i=0;i<rep.files.length;i+=10)btn+=`<button onclick="send(${i})">Pics ${i+1}–${Math.min(i+10,rep.files.length)} bhejein</button>`;
- show(`Mahina<input type="month" value="${m}" onchange="report(this.value)"><button onclick="send()">Report (text) bhejein</button>${btn}<pre style="white-space:pre-wrap">${esc(rep.text)}</pre>`);
+ let btn='';for(let i=0;i<rep.files.length;i+=10)btn+=`<button onclick="send(${i})">Photos ${i+1}–${Math.min(i+10,rep.files.length)} send</button>`;
+ show(`Month<input type="month" value="${m}" onchange="report(this.value)"><button onclick="send()">Send report (text)</button>${btn}<pre style="white-space:pre-wrap">${esc(rep.text)}</pre>`);
 }
 async function send(i){
  const data=i==null?{text:rep.text}:{files:rep.files.slice(i,i+10)};
- try{await navigator.share(data)}catch(e){if(e.name!=='AbortError')alert('Share nahi ho saka. Chrome update kar k dobara try karein.')}
+ try{await navigator.share(data)}catch(e){if(e.name!=='AbortError')alert('Sharing failed.')}
 }
 function backup(){const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(S)]));a.download=`doctor-backup-${today()}.json`;a.click()}
-async function restore(f){if(!f)return;try{const x=JSON.parse(await f.text());if(!Array.isArray(x.docs)||!Array.isArray(x.rx))throw 0;if(!confirm('Mojooda data badal jaay ga. Jari rakhein?'))return;S=x;await save();list()}catch{alert('Ye backup file sahi nahi.')}}
+async function restore(f){if(!f)return;try{const x=JSON.parse(await f.text());if(!Array.isArray(x.docs)||!Array.isArray(x.rx))throw 0;if(!confirm('This replaces current data. Continue?'))return;S=x;norm();await save();list()}catch{alert('Invalid backup file.')}}
 </script></body></html>
